@@ -1,0 +1,812 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>문서 자동 번역 (PDF/DOCX → 한글 → PDF)</title>
+  <script>
+    // Tailwind CDN에서 dark mode를 class 기반으로 사용
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['Plus Jakarta Sans', 'ui-sans-serif', 'system-ui', 'Segoe UI', 'Apple SD Gothic Neo', 'Noto Sans KR', 'sans-serif']
+          }
+        }
+      }
+    }
+  </script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/html2pdf.js/0.10.1/html2pdf.bundle.min.js"></script>
+  <!-- pdf.js: 브라우저 전역(pdfjsLib) 노출이 확실한 버전 사용 -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.7.2/mammoth.browser.min.js"></script>
+  <!-- OCR 폴백(스캔 PDF 대응): Tesseract.js -->
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    body { font-family: 'Plus Jakarta Sans', sans-serif; }
+    #drop-zone.dragover { background: rgba(99, 102, 241, 0.12); border-color: rgb(99, 102, 241); }
+    .spin { animation: spin 1s linear infinite; }
+    @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+
+    #pdf-content {
+      background: #fff;
+      color: #111;
+      padding: 18mm 16mm;
+      font-family: 'Plus Jakarta Sans', 'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif;
+      line-height: 1.6;
+      word-break: keep-all;
+      overflow-wrap: anywhere;
+    }
+    #pdf-content h1 { font-size: 18pt; font-weight: 700; margin: 0 0 10mm 0; }
+    #pdf-content .meta { font-size: 10pt; color: #374151; margin-bottom: 8mm; }
+    #pdf-content p { margin: 0 0 4mm 0; }
+  </style>
+</head>
+<body class="min-h-screen bg-slate-50 text-slate-800 dark:bg-slate-950 dark:text-slate-100">
+  <div class="max-w-6xl mx-auto px-4 py-8">
+    <!-- 헤더 -->
+    <header class="mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+      <div>
+        <h1 class="text-2xl font-bold tracking-tight">문서 자동 번역</h1>
+        <p class="text-slate-500 dark:text-slate-400 mt-1">영문 PDF/DOCX를 업로드하면 텍스트를 추출해 한글로 번역하고, 수정 후 PDF로 저장합니다.</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <button id="btn-settings" type="button" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-slate-900/60 px-4 py-2 text-sm font-medium hover:bg-white dark:hover:bg-slate-900">
+          설정
+        </button>
+        <button id="btn-theme" type="button" class="rounded-xl bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 px-4 py-2 text-sm font-semibold hover:opacity-90">
+          다크 모드
+        </button>
+      </div>
+    </header>
+
+    <!-- 드래그 앤 드롭 영역 (파일 없을 때) -->
+    <div id="upload-section" class="flex justify-center items-center min-h-[340px]">
+      <div
+        id="drop-zone"
+        class="w-full max-w-2xl rounded-2xl border-2 border-dashed border-slate-300 dark:border-slate-800 bg-white dark:bg-slate-900 p-10 text-center transition-all duration-200 cursor-pointer hover:border-indigo-400 hover:bg-indigo-50/30 dark:hover:bg-indigo-950/20"
+      >
+        <input type="file" id="file-input" accept=".pdf,.docx" class="hidden" />
+        <div class="text-slate-400 dark:text-slate-500 mb-3">
+          <svg class="w-14 h-14 mx-auto" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+          </svg>
+        </div>
+        <p class="text-slate-700 dark:text-slate-200 font-semibold">PDF 또는 Word(.docx) 파일을 여기에 놓거나 클릭하여 선택</p>
+        <p class="text-slate-500 dark:text-slate-400 text-sm mt-1">지원: .pdf, .docx (권장: 영문 문서)</p>
+        <div class="mt-5 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+          긴 문서는 자동으로 <span class="font-semibold text-slate-700 dark:text-slate-200">문단/길이 기준으로 분할</span>해 번역합니다.
+        </div>
+      </div>
+    </div>
+
+    <!-- 작업 영역 (파일 업로드 후) -->
+    <div id="work-section" class="hidden space-y-5">
+      <!-- 상태/액션 바 -->
+      <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-slate-900/60 p-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div class="flex items-center gap-3">
+          <div id="busy-indicator" class="hidden inline-flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-200">
+            <svg class="w-4 h-4 spin" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle cx="12" cy="12" r="10" stroke="currentColor" stroke-opacity="0.25" stroke-width="4"></circle>
+              <path d="M22 12a10 10 0 0 1-10 10" stroke="currentColor" stroke-width="4" stroke-linecap="round"></path>
+            </svg>
+            <span id="busy-text">처리 중...</span>
+          </div>
+          <div id="file-meta" class="text-sm text-slate-600 dark:text-slate-300"></div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 justify-end">
+          <button id="btn-translate" type="button" class="rounded-xl bg-indigo-600 text-white px-5 py-2.5 text-sm font-semibold shadow-sm hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed">
+            번역 시작
+          </button>
+          <button id="btn-download" type="button" class="rounded-xl bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900 px-5 py-2.5 text-sm font-semibold hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed">
+            번역본 PDF 저장
+          </button>
+          <button id="btn-reset" type="button" class="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-5 py-2.5 text-sm font-medium hover:bg-slate-50 dark:hover:bg-slate-800">
+            새 파일 업로드
+          </button>
+        </div>
+      </div>
+
+      <!-- 진행률 -->
+      <div id="progress-wrap" class="hidden">
+        <div class="flex items-center justify-between text-xs text-slate-600 dark:text-slate-400 mb-2">
+          <span id="progress-label">번역 진행률</span>
+          <span id="progress-text">0%</span>
+        </div>
+        <div class="h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+          <div id="progress-bar" class="h-full bg-indigo-600 w-0"></div>
+        </div>
+      </div>
+
+      <!-- Split View -->
+      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <section class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+          <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            <h2 class="text-sm font-semibold text-slate-700 dark:text-slate-200">원본 (영어)</h2>
+            <button id="btn-copy-src" type="button" class="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white">
+              복사
+            </button>
+          </div>
+          <div class="p-3">
+            <textarea id="src-text" class="w-full h-[56vh] resize-none rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 p-3 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500" readonly></textarea>
+          </div>
+        </section>
+
+        <section class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden">
+          <div class="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            <h2 class="text-sm font-semibold text-slate-700 dark:text-slate-200">번역본 (한글) — 수정 가능</h2>
+            <div class="flex items-center gap-3">
+              <button id="btn-copy-tr" type="button" class="text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white">
+                복사
+              </button>
+            </div>
+          </div>
+          <div class="p-3">
+            <textarea id="tr-text" class="w-full h-[56vh] resize-none rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 p-3 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500" placeholder="번역 결과가 여기에 표시됩니다. (직접 수정 가능)"></textarea>
+            <div class="mt-3 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+              PDF 저장 시, 줄바꿈/문단 구분을 최대한 유지해 출력합니다. 복잡한 서식(표/이미지/주석)은 브라우저 단일 페이지 앱 특성상 제한될 수 있어요.
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <!-- PDF용 컨테이너 (일부 브라우저에서 필요할 수 있어 남겨두지만, 실제 캡처는 문자열 기반으로 처리) -->
+  <div id="pdf-content" class="hidden"></div>
+
+  <!-- 설정 모달 -->
+  <div id="settings-modal" class="hidden fixed inset-0 z-50">
+    <div id="settings-backdrop" class="absolute inset-0 bg-slate-950/70"></div>
+    <div class="relative max-w-2xl mx-auto mt-10 sm:mt-16 px-4">
+      <div class="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xl overflow-hidden">
+        <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+          <h3 class="text-sm font-semibold">번역 설정</h3>
+          <button id="btn-settings-close" type="button" class="text-sm text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white">닫기</button>
+        </div>
+        <div class="p-5 space-y-4">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">번역 제공자</label>
+              <select id="provider" class="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
+                <option value="libre">LibreTranslate (무료/테스트)</option>
+                <option value="mymemory">MyMemory (무료/테스트)</option>
+                <option value="custom">Custom REST (운영/프록시 권장)</option>
+              </select>
+              <p class="mt-1 text-[11px] text-slate-500 dark:text-slate-400">브라우저에서 직접 호출은 CORS/레이트리밋에 걸릴 수 있어 운영은 서버 프록시를 권장합니다.</p>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">최대 청크 길이(문자)</label>
+              <input id="max-chars" type="number" min="300" max="6000" step="100" class="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+              <p class="mt-1 text-[11px] text-slate-500 dark:text-slate-400">긴 문서는 문단을 묶어 이 길이를 넘지 않게 분할 번역합니다.</p>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">스캔 PDF OCR 폴백</label>
+              <label class="inline-flex items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-sm">
+                <input id="ocr-enabled" type="checkbox" class="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" />
+                <span class="text-slate-700 dark:text-slate-200">텍스트 추출이 비면 OCR로 시도</span>
+              </label>
+              <p class="mt-1 text-[11px] text-slate-500 dark:text-slate-400">이미지 기반 PDF는 OCR이 필요하며 시간이 꽤 걸릴 수 있습니다.</p>
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">OCR 최대 페이지</label>
+              <input id="ocr-max-pages" type="number" min="1" max="200" step="1" class="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-sm" />
+              <p class="mt-1 text-[11px] text-slate-500 dark:text-slate-400">데모용으로 기본 제한을 두고, 필요 시 늘려서 전체 인식하세요.</p>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">LibreTranslate 엔드포인트</label>
+              <input id="libre-endpoint" type="text" class="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-sm" placeholder="예: https://libretranslate.com/translate" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">LibreTranslate API Key (선택)</label>
+              <input id="libre-key" type="password" class="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-sm" placeholder="(없으면 비워두세요)" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Custom REST URL</label>
+              <input id="custom-url" type="text" class="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-sm" placeholder="예: https://your-proxy.example.com/translate" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1">Custom API Key (선택)</label>
+              <input id="custom-key" type="password" class="w-full rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-sm" placeholder="(없으면 비워두세요)" />
+            </div>
+            <div class="sm:col-span-2">
+              <p class="text-[11px] text-slate-500 dark:text-slate-400">
+                요청 형식(POST JSON): { "q": "text", "source": "en", "target": "ko", "apiKey": "..." } → 응답: { "translatedText": "..." }
+              </p>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-end gap-2 pt-2">
+            <button id="btn-settings-save" type="button" class="rounded-xl bg-indigo-600 text-white px-5 py-2.5 text-sm font-semibold hover:bg-indigo-700">저장</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const dropZone = document.getElementById('drop-zone');
+      const fileInput = document.getElementById('file-input');
+      const uploadSection = document.getElementById('upload-section');
+      const workSection = document.getElementById('work-section');
+
+      const btnTranslate = document.getElementById('btn-translate');
+      const btnDownload = document.getElementById('btn-download');
+      const btnReset = document.getElementById('btn-reset');
+      const btnCopySrc = document.getElementById('btn-copy-src');
+      const btnCopyTr = document.getElementById('btn-copy-tr');
+
+      const busyIndicator = document.getElementById('busy-indicator');
+      const busyText = document.getElementById('busy-text');
+      const fileMeta = document.getElementById('file-meta');
+
+      const progressWrap = document.getElementById('progress-wrap');
+      const progressLabel = document.getElementById('progress-label');
+      const progressText = document.getElementById('progress-text');
+      const progressBar = document.getElementById('progress-bar');
+
+      const srcText = document.getElementById('src-text');
+      const trText = document.getElementById('tr-text');
+      const pdfContent = document.getElementById('pdf-content');
+
+      const btnTheme = document.getElementById('btn-theme');
+      const btnSettings = document.getElementById('btn-settings');
+      const settingsModal = document.getElementById('settings-modal');
+      const settingsBackdrop = document.getElementById('settings-backdrop');
+      const btnSettingsClose = document.getElementById('btn-settings-close');
+      const btnSettingsSave = document.getElementById('btn-settings-save');
+      const providerEl = document.getElementById('provider');
+      const maxCharsEl = document.getElementById('max-chars');
+      const ocrEnabledEl = document.getElementById('ocr-enabled');
+      const ocrMaxPagesEl = document.getElementById('ocr-max-pages');
+      const libreEndpointEl = document.getElementById('libre-endpoint');
+      const libreKeyEl = document.getElementById('libre-key');
+      const customUrlEl = document.getElementById('custom-url');
+      const customKeyEl = document.getElementById('custom-key');
+
+      const DEFAULT_SETTINGS = {
+        provider: 'libre',
+        maxChars: 1800,
+        ocrEnabled: true,
+        ocrMaxPages: 10,
+        libreEndpoint: 'https://libretranslate.com/translate',
+        libreKey: '',
+        customUrl: '',
+        customApiKey: ''
+      };
+
+      let settings = loadSettings();
+      let currentFile = null;
+      let extractedText = '';
+      let isBusy = false;
+
+      // ----- 유틸 -----
+      function setBusy(on, message) {
+        isBusy = on;
+        if (on) {
+          busyIndicator.classList.remove('hidden');
+          busyText.textContent = message || '처리 중...';
+        } else {
+          busyIndicator.classList.add('hidden');
+          busyText.textContent = '처리 중...';
+        }
+        btnTranslate.disabled = on || !extractedText.trim();
+        btnDownload.disabled = on || !trText.value.trim();
+        dropZone.classList.toggle('pointer-events-none', on);
+      }
+
+      function showWorkSection() {
+        uploadSection.classList.add('hidden');
+        workSection.classList.remove('hidden');
+      }
+
+      function showUploadSection() {
+        uploadSection.classList.remove('hidden');
+        workSection.classList.add('hidden');
+      }
+
+      function setProgress(visible, label, current, total) {
+        if (!visible) {
+          progressWrap.classList.add('hidden');
+          progressBar.style.width = '0%';
+          progressText.textContent = '0%';
+          return;
+        }
+        progressWrap.classList.remove('hidden');
+        progressLabel.textContent = label || '진행률';
+        const pct = total > 0 ? Math.round((current / total) * 100) : 0;
+        progressText.textContent = `${pct}% (${current}/${total})`;
+        progressBar.style.width = `${pct}%`;
+      }
+
+      function normalizeText(t) {
+        return String(t || '')
+          .replace(/\r\n/g, '\n')
+          .replace(/\r/g, '\n')
+          .replace(/[ \t]+\n/g, '\n')
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+      }
+
+      function splitIntoParagraphs(t) {
+        const norm = normalizeText(t);
+        if (!norm) return [];
+        return norm
+          .split(/\n{2,}/g)
+          .map(p => p.trim())
+          .filter(Boolean);
+      }
+
+      function chunkParagraphs(paragraphs, maxChars) {
+        const chunks = [];
+        let buf = '';
+        for (const p of paragraphs) {
+          const candidate = buf ? (buf + '\n\n' + p) : p;
+          if (candidate.length <= maxChars) {
+            buf = candidate;
+            continue;
+          }
+          if (buf) chunks.push(buf);
+          if (p.length <= maxChars) {
+            buf = p;
+          } else {
+            // 문단 자체가 너무 길면 강제 분할
+            let i = 0;
+            while (i < p.length) {
+              chunks.push(p.slice(i, i + maxChars));
+              i += maxChars;
+            }
+            buf = '';
+          }
+        }
+        if (buf) chunks.push(buf);
+        return chunks;
+      }
+
+      function escapeHtml(s) {
+        const div = document.createElement('div');
+        div.textContent = s == null ? '' : String(s);
+        return div.innerHTML;
+      }
+
+      function textToParagraphHtml(t) {
+        const paragraphs = splitIntoParagraphs(t);
+        if (!paragraphs.length) return '<p></p>';
+        return paragraphs.map(p => `<p>${escapeHtml(p)}</p>`).join('');
+      }
+
+      function saveSettings(next) {
+        settings = { ...settings, ...next };
+        localStorage.setItem('docTranslator.settings', JSON.stringify(settings));
+      }
+
+      function loadSettings() {
+        try {
+          const raw = localStorage.getItem('docTranslator.settings');
+          if (!raw) return { ...DEFAULT_SETTINGS };
+          const parsed = JSON.parse(raw);
+          return { ...DEFAULT_SETTINGS, ...parsed };
+        } catch {
+          return { ...DEFAULT_SETTINGS };
+        }
+      }
+
+      // ----- 테마 -----
+      function setTheme(mode) {
+        const root = document.documentElement;
+        const isDark = mode === 'dark';
+        root.classList.toggle('dark', isDark);
+        localStorage.setItem('docTranslator.theme', isDark ? 'dark' : 'light');
+        btnTheme.textContent = isDark ? '라이트 모드' : '다크 모드';
+      }
+      (function initTheme() {
+        const saved = localStorage.getItem('docTranslator.theme');
+        const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+        setTheme(saved || (prefersDark ? 'dark' : 'light'));
+      })();
+      btnTheme.addEventListener('click', () => {
+        const isDark = document.documentElement.classList.contains('dark');
+        setTheme(isDark ? 'light' : 'dark');
+      });
+
+      // ----- 설정 모달 -----
+      function openSettings() {
+        providerEl.value = settings.provider;
+        maxCharsEl.value = String(settings.maxChars);
+        ocrEnabledEl.checked = !!settings.ocrEnabled;
+        ocrMaxPagesEl.value = String(settings.ocrMaxPages || DEFAULT_SETTINGS.ocrMaxPages);
+        libreEndpointEl.value = settings.libreEndpoint;
+        libreKeyEl.value = settings.libreKey || '';
+        customUrlEl.value = settings.customUrl || '';
+        customKeyEl.value = settings.customApiKey || '';
+        settingsModal.classList.remove('hidden');
+      }
+      function closeSettings() {
+        settingsModal.classList.add('hidden');
+      }
+      btnSettings.addEventListener('click', openSettings);
+      btnSettingsClose.addEventListener('click', closeSettings);
+      settingsBackdrop.addEventListener('click', closeSettings);
+      btnSettingsSave.addEventListener('click', () => {
+        const next = {
+          provider: providerEl.value,
+          maxChars: Math.max(300, Math.min(6000, Number(maxCharsEl.value || DEFAULT_SETTINGS.maxChars))),
+          ocrEnabled: !!ocrEnabledEl.checked,
+          ocrMaxPages: Math.max(1, Math.min(200, Number(ocrMaxPagesEl.value || DEFAULT_SETTINGS.ocrMaxPages))),
+          libreEndpoint: (libreEndpointEl.value || DEFAULT_SETTINGS.libreEndpoint).trim(),
+          libreKey: (libreKeyEl.value || '').trim(),
+          customUrl: (customUrlEl.value || '').trim(),
+          customApiKey: (customKeyEl.value || '').trim()
+        };
+        saveSettings(next);
+        closeSettings();
+      });
+
+      // ----- 파일 업로드 -----
+      dropZone.addEventListener('click', () => fileInput.click());
+      dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+      dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+      dropZone.addEventListener('drop', (e) => {
+        e.preventDefault();
+        dropZone.classList.remove('dragover');
+        const file = e.dataTransfer.files[0];
+        if (file) acceptFile(file);
+      });
+      fileInput.addEventListener('change', () => {
+        const file = fileInput.files[0];
+        if (file) acceptFile(file);
+      });
+
+      async function acceptFile(file) {
+        const ok = /\.(pdf|docx)$/i.test(file.name);
+        if (!ok) {
+          alert('PDF(.pdf) 또는 Word(.docx) 파일만 업로드할 수 있습니다.');
+          return;
+        }
+        currentFile = file;
+        extractedText = '';
+        srcText.value = '';
+        trText.value = '';
+        fileMeta.textContent = `${file.name} · ${(file.size / 1024 / 1024).toFixed(2)} MB`;
+        showWorkSection();
+        setProgress(false);
+        setBusy(true, '문서 분석 중...');
+
+        try {
+          const ab = await file.arrayBuffer();
+          if (/\.pdf$/i.test(file.name)) {
+            extractedText = await extractTextFromPdf(ab);
+          } else {
+            extractedText = await extractTextFromDocx(ab);
+          }
+          extractedText = normalizeText(extractedText);
+          if (!extractedText) {
+            alert('텍스트를 추출하지 못했습니다. (스캔 PDF/이미지 기반 문서일 수 있어요)');
+          }
+          srcText.value = extractedText || '';
+          btnTranslate.disabled = !extractedText.trim();
+        } catch (err) {
+          console.error(err);
+          alert('파일을 처리하는 중 오류가 발생했습니다: ' + (err?.message || String(err)));
+        } finally {
+          setProgress(false);
+          setBusy(false);
+        }
+      }
+
+      async function extractTextFromDocx(arrayBuffer) {
+        const result = await mammoth.extractRawText({ arrayBuffer });
+        return result?.value || '';
+      }
+
+      async function extractTextFromPdf(arrayBuffer) {
+        const pdfjs = window.pdfjsLib;
+        if (!pdfjs || typeof pdfjs.getDocument !== 'function') {
+          throw new Error('PDF 처리 라이브러리(pdf.js)를 불러오지 못했습니다. 인터넷 연결/방화벽을 확인하거나 새로고침 후 다시 시도해 주세요.');
+        }
+        // pdf.js worker 설정
+        if (pdfjs.GlobalWorkerOptions) {
+          pdfjs.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+        }
+        const loadingTask = pdfjs.getDocument({ data: arrayBuffer });
+        const pdf = await loadingTask.promise;
+        let out = '';
+        setProgress(true, 'PDF 텍스트 추출', 0, pdf.numPages);
+        for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
+          setBusy(true, `PDF 텍스트 추출 중... (${pageNum}/${pdf.numPages})`);
+          const page = await pdf.getPage(pageNum);
+          const content = await page.getTextContent();
+          const pageText = content.items.map(it => it?.str || '').join(' ').replace(/\s+/g, ' ').trim();
+          if (pageText) out += pageText + '\n\n';
+          setProgress(true, 'PDF 텍스트 추출', pageNum, pdf.numPages);
+        }
+
+        // 스캔/이미지 기반 PDF는 텍스트 레이어가 비어 있을 수 있어 OCR 폴백
+        if (!out.trim() && settings.ocrEnabled) {
+          out = await ocrPdfToText(pdf);
+        }
+        return out;
+      }
+
+      async function ocrPdfToText(pdf) {
+        const T = window.Tesseract;
+        if (!T || typeof T.createWorker !== 'function') {
+          throw new Error('OCR 라이브러리(Tesseract.js)를 불러오지 못했습니다. 네트워크/방화벽을 확인해 주세요.');
+        }
+
+        const total = Math.min(pdf.numPages, settings.ocrMaxPages || DEFAULT_SETTINGS.ocrMaxPages);
+        setBusy(true, 'OCR 준비 중...');
+        setProgress(true, 'OCR 진행률', 0, total);
+
+        let worker;
+        try {
+          worker = await T.createWorker('eng');
+          let out = '';
+          for (let pageNum = 1; pageNum <= total; pageNum++) {
+            setBusy(true, `OCR 중... (${pageNum}/${total})`);
+            const page = await pdf.getPage(pageNum);
+            const viewport = page.getViewport({ scale: 2.0 });
+            const canvas = document.createElement('canvas');
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            canvas.width = Math.floor(viewport.width);
+            canvas.height = Math.floor(viewport.height);
+            await page.render({ canvasContext: ctx, viewport }).promise;
+            const result = await worker.recognize(canvas);
+            const text = result?.data?.text || '';
+            if (text.trim()) out += text.trim() + '\n\n';
+            setProgress(true, 'OCR 진행률', pageNum, total);
+          }
+          if (pdf.numPages > total) {
+            out += `\n\n[안내] OCR은 설정된 최대 페이지(${total}p)까지만 수행했습니다. 전체가 필요하면 설정에서 OCR 최대 페이지를 늘려주세요.\n`;
+          }
+          return out;
+        } finally {
+          try { await worker?.terminate?.(); } catch { /* ignore */ }
+        }
+      }
+
+      // ----- 번역 -----
+      btnTranslate.addEventListener('click', async () => {
+        if (!extractedText.trim() || isBusy) return;
+        const paragraphs = splitIntoParagraphs(extractedText);
+        // 제공자별 길이 제한 고려 (특히 MyMemory는 500자 제한)
+        const maxForProvider = settings.provider === 'mymemory'
+          ? Math.min(settings.maxChars, 450)
+          : settings.maxChars;
+        const chunks = chunkParagraphs(paragraphs, maxForProvider);
+        if (!chunks.length) return;
+
+        setBusy(true, '번역 준비 중...');
+        setProgress(true, '번역 진행률', 0, chunks.length);
+        try {
+          const translatedChunks = [];
+          for (let i = 0; i < chunks.length; i++) {
+            setBusy(true, `번역 중... (${i + 1}/${chunks.length})`);
+            const translated = await translateText(chunks[i], 'en', 'ko');
+            translatedChunks.push(translated);
+            setProgress(true, '번역 진행률', i + 1, chunks.length);
+          }
+          trText.value = normalizeText(translatedChunks.join('\n\n'));
+        } catch (err) {
+          console.error(err);
+          alert('번역 중 오류가 발생했습니다: ' + (err?.message || String(err)) + '\n\n설정에서 제공자/엔드포인트를 바꾸거나, 운영 환경에서는 서버 프록시를 사용해 주세요.');
+        } finally {
+          setBusy(false);
+          setProgress(false);
+        }
+      });
+
+      async function translateText(q, source, target) {
+        const text = String(q || '').trim();
+        if (!text) return '';
+        if (settings.provider === 'mymemory') {
+          return await translateViaMyMemory(text, source, target);
+        }
+        if (settings.provider === 'custom') {
+          return await translateViaCustom(text, source, target);
+        }
+        return await translateViaLibre(text, source, target);
+      }
+
+      function isPublicLibreTranslateEndpoint(endpoint) {
+        try {
+          const u = new URL(endpoint);
+          return /(^|\.)libretranslate\.com$/i.test(u.hostname);
+        } catch {
+          return false;
+        }
+      }
+
+      async function readErrorDetail(res) {
+        try {
+          const ct = (res.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('application/json')) {
+            const data = await res.json();
+            const msg = data?.error || data?.message || data?.detail;
+            return msg ? String(msg) : JSON.stringify(data);
+          }
+          const txt = await res.text();
+          return txt ? txt.slice(0, 500) : '';
+        } catch {
+          return '';
+        }
+      }
+
+      async function translateViaLibre(q, source, target) {
+        const endpoint = (settings.libreEndpoint || DEFAULT_SETTINGS.libreEndpoint).trim();
+
+        // libretranslate.com 공개 API는 키가 없으면 400을 반환하는 경우가 많아서, 테스트용으로 자동 폴백
+        if (isPublicLibreTranslateEndpoint(endpoint) && !settings.libreKey) {
+          return await translateViaMyMemory(q, source, target);
+        }
+
+        const body = {
+          q,
+          source,
+          target,
+          format: 'text'
+        };
+        if (settings.libreKey) body.api_key = settings.libreKey;
+
+        // 1) JSON 요청 시도
+        let res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+
+        // 2) 일부 배포판은 x-www-form-urlencoded만 받는 경우가 있어 폴백
+        if (!res.ok) {
+          const form = new URLSearchParams();
+          form.set('q', q);
+          form.set('source', source);
+          form.set('target', target);
+          form.set('format', 'text');
+          if (settings.libreKey) form.set('api_key', settings.libreKey);
+
+          res = await fetch(endpoint, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8' },
+            body: form.toString()
+          });
+        }
+
+        if (!res.ok) {
+          const detail = await readErrorDetail(res);
+          // 키 누락으로 보이면 한 번 더 무료 폴백
+          if (!settings.libreKey && (res.status === 400 || res.status === 401 || res.status === 403)) {
+            return await translateViaMyMemory(q, source, target);
+          }
+          throw new Error(`LibreTranslate 오류: HTTP ${res.status}${detail ? ` (${detail})` : ''}`);
+        }
+
+        const data = await res.json();
+        const out = data?.translatedText;
+        if (typeof out !== 'string') throw new Error('LibreTranslate 응답 형식이 예상과 다릅니다.');
+        return out;
+      }
+
+      async function translateViaMyMemory(q, source, target) {
+        const url = new URL('https://api.mymemory.translated.net/get');
+        url.searchParams.set('q', q);
+        url.searchParams.set('langpair', `${source}|${target}`);
+        const res = await fetch(url.toString(), { method: 'GET' });
+        if (!res.ok) throw new Error(`MyMemory 오류: HTTP ${res.status}`);
+        const data = await res.json();
+        const out = data?.responseData?.translatedText;
+        if (typeof out !== 'string') throw new Error('MyMemory 응답 형식이 예상과 다릅니다.');
+        // 길이 제한 에러 문자열이 그대로 들어오는 경우 방지
+        if (/QUERY LENGTH LIMIT EXCEEDED/i.test(out)) {
+          throw new Error('MyMemory 길이 제한(약 500자)을 초과했습니다. 설정의 "최대 청크 길이"를 줄이거나, 다른 번역 제공자를 사용해 주세요.');
+        }
+        return out;
+      }
+
+      async function translateViaCustom(q, source, target) {
+        const endpoint = (settings.customUrl || '').trim();
+        if (!endpoint) throw new Error('Custom REST URL이 비어 있습니다. 설정에서 입력해 주세요.');
+        const res = await fetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ q, source, target, apiKey: settings.customApiKey || '' })
+        });
+        if (!res.ok) throw new Error(`Custom REST 오류: HTTP ${res.status}`);
+        const data = await res.json();
+        const out = data?.translatedText;
+        if (typeof out !== 'string') throw new Error('Custom REST 응답 형식이 예상과 다릅니다.');
+        return out;
+      }
+
+      // ----- PDF 저장 -----
+      btnDownload.addEventListener('click', () => {
+        if (isBusy) return;
+        const t = trText.value.trim();
+        if (!t) {
+          alert('번역본이 비어 있습니다.');
+          return;
+        }
+        const html = buildPdfHtml();
+        const baseName = currentFile?.name ? currentFile.name.replace(/\.(pdf|docx)$/i, '') : 'translated';
+        const opt = {
+          margin: [10, 10, 12, 10],
+          filename: `${baseName}.ko.pdf`,
+          image: { type: 'jpeg', quality: 0.98 },
+          html2canvas: { scale: 2, useCORS: true },
+          jsPDF: { unit: 'mm', format: 'a4', orientation: 'portrait' }
+        };
+        html2pdf().set(opt).from(html).save();
+      });
+
+      function buildPdfHtml() {
+        const name = currentFile?.name || 'uploaded';
+        const now = new Date();
+        const meta = `${name} · ${now.toLocaleString()}`;
+        const body = textToParagraphHtml(trText.value || '');
+        // 문자열 기반 HTML을 직접 생성해 html2pdf에 전달
+        return `
+          <div style="
+            width: 210mm;
+            padding: 18mm 16mm;
+            font-family: 'Plus Jakarta Sans','Apple SD Gothic Neo','Noto Sans KR',sans-serif;
+            line-height: 1.6;
+            color: #111827;
+            word-break: keep-all;
+            overflow-wrap: anywhere;
+          ">
+            <h1 style="font-size:18pt;font-weight:700;margin:0 0 10mm 0;">번역본 (한글)</h1>
+            <div style="font-size:10pt;color:#4b5563;margin-bottom:8mm;">${escapeHtml(meta)}</div>
+            <div>${body}</div>
+          </div>
+        `;
+      }
+
+      // ----- 복사/리셋 -----
+      btnCopySrc.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(srcText.value || '');
+        } catch {
+          alert('복사에 실패했습니다. 브라우저 권한을 확인해 주세요.');
+        }
+      });
+      btnCopyTr.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(trText.value || '');
+        } catch {
+          alert('복사에 실패했습니다. 브라우저 권한을 확인해 주세요.');
+        }
+      });
+
+      btnReset.addEventListener('click', () => {
+        currentFile = null;
+        extractedText = '';
+        fileMeta.textContent = '';
+        srcText.value = '';
+        trText.value = '';
+        fileInput.value = '';
+        setProgress(false);
+        setBusy(false);
+        showUploadSection();
+      });
+
+      // 초기 상태
+      btnTranslate.disabled = true;
+      btnDownload.disabled = true;
+    })();
+  </script>
+</body>
+</html>
